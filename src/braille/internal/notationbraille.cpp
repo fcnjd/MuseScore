@@ -292,15 +292,13 @@ void NotationBraille::setBrailleInfo(const QString& info)
 
 void NotationBraille::setCursorPosition(const int pos)
 {
-    if (!isNavigationMode()) {
+    if (!interaction() || pos < 0 || pos > getBrailleStr().size()) {
         return;
     }
 
-    if (m_cursorPosition.val == pos || pos == 0) {
-        return;
+    if (m_cursorPosition.val != pos) {
+        m_cursorPosition.set(pos);
     }
-
-    m_cursorPosition.set(pos);
 
     current_bei = brailleEngravingItemList()->getItem(pos);
     if (current_bei != NULL && current_bei->el() != NULL
@@ -954,19 +952,29 @@ void NotationBraille::setCurrentEngravingItem(EngravingItem* e, bool select)
         return;
     }
 
-    bool play = current_engraving_item != e;
+    EngravingItem* playbackItem = e;
+    if (e->isChord()) {
+        e = toChord(e)->upNote();     // Use the same identity as the score selection.
+    }
+    const bool changed = current_engraving_item != e;
     current_engraving_item = e;
-    if (isNavigationMode()) {
-        if (select) {
-            if (play) {
-                playbackController()->playElements({ e });
+    if (!select || !changed) {
+        return;
+    }
+
+    if (!isNavigationMode()) {
+        ChordRest* chordRest = e->isNote() ? toNote(e)->chord() : (e->isChordRest() ? toChordRest(e) : nullptr);
+        if (chordRest) {
+            // Selection alone does not move the insertion position during note input.
+            score()->inputState().moveInputPos(chordRest);
+            interaction()->noteInput()->setCurrentTrack(chordRest->track());
+            if (e->isNote()) {
+                brailleInput()->setOctave(toNote(e)->octave());
             }
-            if (e->isChord()) {
-                e = toChord(e)->upNote(); // select a note rather than the chord
-            }
-            interaction()->select({ e });
         }
     }
+    playbackController()->playElements({ playbackItem });
+    interaction()->select({ e });
 }
 
 IntervalDirection NotationBraille::currentIntervalDirection()

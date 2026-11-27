@@ -43,6 +43,7 @@ StyledFlickable {
 
     Component.onCompleted: {
         brailleModel.load()
+        brailleTextArea.syncText()
     }
 
     BrailleModel {
@@ -50,15 +51,8 @@ StyledFlickable {
         property int keys_pressed: 0
         property string keys_buffer: ""
 
-        onCurrentItemChanged: {
-            if(brailleModel.currentItemPositionStart.valueOf() != -1 &&
-                    brailleModel.currentItemPositionEnd.valueOf() != -1) {
-                    //brailleTextArea.select(brailleModel.currentItemPositionStart.valueOf(), brailleModel.currentItemPositionEnd.valueOf());
-                if(brailleTextArea.focus) {
-                    brailleTextArea.cursorPosition = brailleModel.currentItemPositionEnd.valueOf();
-                }
-            }
-        }
+        onBrailleInfoChanged: brailleTextArea.syncText()
+        onCurrentItemChanged: brailleTextArea.syncSelection()
     }
 
     TextArea.flickable: TextArea {
@@ -67,16 +61,42 @@ StyledFlickable {
         font {
             pixelSize: ui.theme.bodyFont.pixelSize
         }
-        text: brailleModel.brailleInfo
         readOnly: true
         selectByKeyboard: true
         wrapMode: Text.AlignLeft
 
+        property bool synchronizing: false
+        property bool navigating: false
+        property var caretNavigationKeys: new Set()
+
         onActiveFocusChanged: {
             if (!activeFocus) {
+                caretNavigationKeys.clear();
                 brailleModel.keys_pressed = 0;
                 brailleModel.keys_buffer = "";
             }
+        }
+
+        function syncText() {
+            synchronizing = true;
+            text = brailleModel.brailleInfo;
+            synchronizing = false;
+            syncSelection();
+        }
+
+        function syncSelection() {
+            if (navigating || !focus || brailleModel.currentItemPositionStart < 0
+                    || brailleModel.currentItemPositionEnd < 0) {
+                return;
+            }
+            synchronizing = true;
+            cursorPosition = Math.min(length, brailleModel.currentItemPositionEnd);
+            synchronizing = false;
+        }
+
+        function isCaretNavigation(event) {
+            return (event.key === Qt.Key_Left || event.key === Qt.Key_Right)
+                    && event.modifiers === Qt.NoModifier;
         }
 
         function isInputMethodShortcut(event) {
@@ -191,9 +211,9 @@ StyledFlickable {
                                 : qsTrc("braille/view", "MuseScore shortcuts, note input off"))
             accessible.description: brailleModel.inputMethod === 0
                                     //: Short keyboard help for six-key input, available through the screen reader's control description command.
-                                    ? qsTrc("braille/view", "Control+Shift+B switches input methods. N toggles note input. Tab or F6 moves focus.")
+                                    ? qsTrc("braille/view", "Left and Right navigate Braille cells. Control+Shift+B switches input methods. N toggles note input. Tab or F6 moves focus.")
                                     //: Short keyboard help for MuseScore shortcuts input, available through the screen reader's control description command.
-                                    : qsTrc("braille/view", "Control+Shift+B switches input methods. MuseScore shortcuts apply. Tab or F6 moves focus.")
+                                    : qsTrc("braille/view", "Left and Right navigate Braille cells. Control+Shift+B switches input methods. MuseScore shortcuts apply. Tab or F6 moves focus.")
             accessible.visualItem: brailleTextArea
             accessible.text: brailleTextArea.text
             accessible.selectedText: brailleTextArea.selectedText
@@ -204,10 +224,7 @@ StyledFlickable {
             onActiveChanged: {
                 if (fakeNavCtrl.active) {
                     brailleTextArea.forceActiveFocus();
-                    if(brailleModel.currentItemPositionStart.valueOf() != -1 &&
-                        brailleModel.currentItemPositionEnd.valueOf() != -1) {
-                            brailleTextArea.cursorPosition = brailleModel.currentItemPositionEnd.valueOf();
-                    }
+                    brailleTextArea.syncSelection();
                 } else {
                     brailleTextArea.focus = false
                 }
@@ -220,7 +237,12 @@ StyledFlickable {
         }
 
         onCursorPositionChanged: {
-            brailleModel.cursorPosition = brailleTextArea.cursorPosition;
+            if (!synchronizing && !navigating && activeFocus) {
+                // Selection notifications must not snap a user-driven caret to the item's end.
+                navigating = true;
+                brailleModel.cursorPosition = cursorPosition;
+                navigating = false;
+            }
         }
 
         Component.onCompleted: {
@@ -232,6 +254,11 @@ StyledFlickable {
         }
 
         Keys.onShortcutOverride: function(event) {
+            if (brailleTextArea.isCaretNavigation(event)) {
+                // Plain arrows always navigate Braille cells, regardless of input method.
+                event.accepted = true;
+                return;
+            }
             if (brailleTextArea.isInputMethodShortcut(event)) {
                 // This panel-specific shortcut takes precedence over Insert B.
                 event.accepted = true;
@@ -249,6 +276,12 @@ StyledFlickable {
         }
 
         Keys.onPressed: function(event) {
+            if (brailleTextArea.isCaretNavigation(event)) {
+                caretNavigationKeys.add(event.key);
+                // Let TextArea move its caret; these keys are not six-key chord input.
+                event.accepted = false;
+                return;
+            }
             if (brailleTextArea.isInputMethodShortcut(event)) {
                 if (!event.isAutoRepeat) {
                     brailleModel.toggleInputMethod();
@@ -323,6 +356,13 @@ StyledFlickable {
         }
 
         Keys.onReleased: function(event) {
+            if (caretNavigationKeys.has(event.key)) {
+                if (!event.isAutoRepeat) {
+                    caretNavigationKeys.delete(event.key);
+                }
+                event.accepted = true;
+                return;
+            }
             if (brailleTextArea.isInputMethodShortcut(event) || brailleModel.inputMethod !== 0) {
                 event.accepted = false;
                 return;
