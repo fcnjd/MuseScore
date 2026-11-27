@@ -68,7 +68,21 @@ StyledFlickable {
             pixelSize: ui.theme.bodyFont.pixelSize
         }
         text: brailleModel.brailleInfo
+        readOnly: true
+        selectByKeyboard: true
         wrapMode: Text.AlignLeft
+
+        onActiveFocusChanged: {
+            if (!activeFocus) {
+                brailleModel.keys_pressed = 0;
+                brailleModel.keys_buffer = "";
+            }
+        }
+
+        function isInputMethodShortcut(event) {
+            return event.key === Qt.Key_B
+                   && event.modifiers === (Qt.ControlModifier | Qt.ShiftModifier)
+        }
 
         property var keyMap: new Map([
             [Qt.Key_0, "0"],
@@ -167,11 +181,19 @@ StyledFlickable {
             order: 1
 
             accessible.role: MUAccessible.EditableText
-            accessible.name: brailleModel.mode === 2
-                             //: Braille input with 6 keyboard keys (F,D,S & J,K,L) to represent the 6 dots in a braille cell.
-                             ? qsTrc("braille/view", "Six-key input mode")
-                             //: Braille navigation.
-                             : qsTrc("braille/view", "Navigation mode")
+            accessible.name: brailleModel.inputMethod === 0
+                             ? (brailleModel.noteInputActive
+                                //: Braille input with 6 keyboard keys (F,D,S & J,K,L) to represent the 6 dots in a braille cell.
+                                ? qsTrc("braille/view", "Six-key input mode")
+                                : qsTrc("braille/view", "Navigation mode, six-key selected"))
+                             : (brailleModel.noteInputActive
+                                ? qsTrc("braille/view", "MuseScore shortcuts mode")
+                                : qsTrc("braille/view", "MuseScore shortcuts, note input off"))
+            accessible.description: brailleModel.inputMethod === 0
+                                    //: Short keyboard help for six-key input, available through the screen reader's control description command.
+                                    ? qsTrc("braille/view", "Control+Shift+B switches input methods. N toggles note input. Tab or F6 moves focus.")
+                                    //: Short keyboard help for MuseScore shortcuts input, available through the screen reader's control description command.
+                                    : qsTrc("braille/view", "Control+Shift+B switches input methods. MuseScore shortcuts apply. Tab or F6 moves focus.")
             accessible.visualItem: brailleTextArea
             accessible.text: brailleTextArea.text
             accessible.selectedText: brailleTextArea.selectedText
@@ -210,23 +232,33 @@ StyledFlickable {
         }
 
         Keys.onShortcutOverride: function(event) {
-
-            if (keyMap.get(event.key) === "") {
-                // Not interested in this key. Allow it to undergo normal
-                // shortcut processing (i.e. trigger an action, if it's been
-                // assigned one in Preferences that's valid in this context).
+            if (brailleTextArea.isInputMethodShortcut(event)) {
+                // This panel-specific shortcut takes precedence over Insert B.
+                event.accepted = true;
                 return;
             }
 
-            // Intercept key for use in Keys.onPressed (below). This prevents
-            // it from triggering actions it's assigned to in Preferences.
-            // Note: users can reassign shortcuts to use keys that aren't
-            // blocked. Conclusion: we can block keys here but not actions.
+            if (brailleModel.inputMethod !== 0 || !keyMap.has(event.key)) {
+                // Let MuseScore resolve the user's current shortcut assignments.
+                event.accepted = false;
+                return;
+            }
+
+            // Six-key input owns these keys while this method is selected.
             event.accepted = true;
-            return;
         }
 
         Keys.onPressed: function(event) {
+            if (brailleTextArea.isInputMethodShortcut(event)) {
+                if (!event.isAutoRepeat) {
+                    brailleModel.toggleInputMethod();
+                    brailleModel.keys_pressed = 0;
+                    brailleModel.keys_buffer = "";
+                }
+                event.accepted = true;
+                return;
+            }
+
             if (event.key === Qt.Key_Tab
                     || event.key === Qt.Key_Backtab
                     || event.key === Qt.Key_F6
@@ -238,6 +270,12 @@ StyledFlickable {
                     event.accepted = true;
                     return;
                 }
+            }
+
+            if (brailleModel.inputMethod !== 0) {
+                // Unhandled keys remain available to MuseScore's shortcuts.
+                event.accepted = false;
+                return;
             }
 
             // Note: Subsequent keys must be accepted in Keys.onShortcutOverride (above).
@@ -285,6 +323,15 @@ StyledFlickable {
         }
 
         Keys.onReleased: function(event) {
+            if (brailleTextArea.isInputMethodShortcut(event) || brailleModel.inputMethod !== 0) {
+                event.accepted = false;
+                return;
+            }
+
+            if (brailleModel.keys_pressed === 0) {
+                return;
+            }
+
             if (event.key !== Qt.Key_Shift
                 && event.key !== Qt.Key_Alt
                 && event.key !== Qt.Key_Control
